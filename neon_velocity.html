@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Neon Velocity - Audio & Level Fix</title>
+    <style>
+        body {
+            margin: 0; background: #050505; color: #fff;
+            font-family: 'Courier New', Courier, monospace; overflow: hidden;
+            display: flex; justify-content: center; align-items: center; height: 100vh;
+        }
+        canvas { border: 2px solid #ff00ff; box-shadow: 0 0 20px #ff00ff88; background: #000; }
+        #ui-layer { position: absolute; pointer-events: none; width: 800px; height: 600px; display: flex; flex-direction: column; align-items: center; }
+        
+        .overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); display: flex; flex-direction: column;
+            justify-content: center; align-items: center; pointer-events: auto; z-index: 10;
+        }
+
+        h1 { font-size: 3rem; color: #00f2ff; text-shadow: 0 0 10px #00f2ff; margin-bottom: 5px; }
+        
+        button {
+            padding: 15px 40px; font-size: 1.2rem; background: transparent;
+            color: #39ff14; border: 2px solid #39ff14; cursor: pointer; transition: 0.3s;
+        }
+        button:hover { background: #39ff14; color: #000; box-shadow: 0 0 20px #39ff14; }
+
+        /* FIXED UI: NO WRAPPING */
+        #hud { 
+            width: 100%; 
+            display: flex; 
+            justify-content: space-around; 
+            padding: 15px 0; 
+            background: rgba(0,0,0,0.7);
+            border-bottom: 1px solid #333;
+        }
+        .stat-box { 
+            display: flex; 
+            flex-direction: row; 
+            align-items: center;
+            gap: 12px;
+            white-space: nowrap; /* Ensures the score goal is one line */
+        }
+        .label { font-size: 0.8rem; color: #aaa; text-transform: uppercase; }
+        .val { font-size: 1.2rem; color: #fff; font-weight: bold; }
+
+        #pulse-container { width: 100px; height: 12px; border: 1px solid #00f2ff; background: #000; }
+        #pulse-bar { width: 100%; height: 100%; background: #00f2ff; }
+        
+        .hidden { display: none !important; }
+        #progress-bar { width: 0%; height: 4px; background: #39ff14; position: absolute; top: 0; transition: width 0.2s; }
+    </style>
+</head>
+<body>
+
+    <div id="progress-bar"></div>
+    <canvas id="gameCanvas"></canvas>
+
+    <div id="ui-layer">
+        <div id="hud">
+            <div class="stat-box"><span class="label">LVL:</span><span id="levelVal" class="val">1</span></div>
+            <div class="stat-box"><span class="label">SCORE NEEDED:</span><span id="scoreText" class="val">0 / 1000</span></div>
+            <div class="stat-box"><span class="label">PULSE:</span><div id="pulse-container"><div id="pulse-bar"></div></div></div>
+            <div class="stat-box"><span class="label">RECORD:</span><span id="bestHUD" class="val">1</span></div>
+        </div>
+
+        <div id="startScreen" class="overlay">
+            <h1>NEON VELOCITY</h1>
+            <p>BEST LEVEL: <span id="startBest" style="color:#39ff14">1</span></p>
+            <button onclick="startGame()">INITIATE DRIVE</button>
+        </div>
+
+        <div id="victoryScreen" class="overlay hidden">
+            <h1 style="color: #39ff14;">LEVEL CLEAR</h1>
+            <p>VELOCITY THRESHOLD MET.</p>
+            <button onclick="proceedToNextLevel()">PROCEED TO LEVEL <span id="nextLevelNum">2</span></button>
+        </div>
+
+        <div id="gameOverScreen" class="overlay hidden">
+            <h1>SYSTEM CRASH</h1>
+            <p>FAILED AT LEVEL <span id="finalLevel">1</span></p>
+            <button onclick="startGame()">REBOOT</button>
+        </div>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    // --- AUDIO SOURCES ---
+    const sounds = {
+        bg: new Audio('https://pixabay.com/music/download/synthwave-retro-city-143537.mp3'),
+        win: new Audio('https://actions.google.com/sounds/v1/foley/win_fanfare.ogg'),
+        fail: new Audio('https://actions.google.com/sounds/v1/cartoon/wobble_fail.ogg')
+    };
+    sounds.bg.loop = true;
+    sounds.bg.volume = 0.5;
+
+    canvas.width = 800; canvas.height = 600;
+    const LANES = [200, 400, 600];
+    const COLORS = { blue: '#00f2ff', pink: '#ff00ff', green: '#39ff14' };
+
+    let state = {
+        running: false,
+        score: 0,
+        level: 1,
+        lane: 1,
+        pulse: 100,
+        speed: 6.5,
+        entities: [],
+        particles: [],
+        gridOffset: 0,
+        shake: 0,
+        lastTime: 0
+    };
+
+    function updateStorage() {
+        const saved = localStorage.getItem('nv_best_level') || 1;
+        document.getElementById('bestHUD').innerText = saved;
+        document.getElementById('startBest').innerText = saved;
+    }
+    updateStorage();
+
+    class Entity {
+        constructor(type) {
+            this.type = type;
+            this.lane = Math.floor(Math.random() * 3);
+            this.x = LANES[this.lane];
+            this.y = -50;
+            this.size = type === 'orb' ? 16 : 42;
+        }
+        update(speed) { this.y += speed; }
+        draw() {
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = this.type === 'orb' ? COLORS.green : COLORS.pink;
+            ctx.fillStyle = ctx.shadowColor;
+            if (this.type === 'orb') {
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.size, 0, Math.PI * 2); ctx.fill();
+            } else {
+                ctx.fillRect(this.x - this.size, this.y - 20, this.size * 2, 40);
+            }
+            ctx.shadowBlur = 0;
+        }
+    }
+
+    class Particle {
+        constructor(x, y, color) {
+            this.x = x; this.y = y;
+            this.vx = (Math.random() - 0.5) * 10; this.vy = (Math.random() - 0.5) * 10;
+            this.life = 1.0; this.color = color;
+        }
+        update() { this.x += this.vx; this.y += this.vy; this.life -= 0.05; }
+        draw() { ctx.globalAlpha = this.life; ctx.fillStyle = this.color; ctx.fillRect(this.x, this.y, 3, 3); ctx.globalAlpha = 1; }
+    }
+
+    function spawn() {
+        if (!state.running) return;
+        // Balanced Spawn: 45% Green, 55% Pink
+        state.entities.push(new Entity(Math.random() < 0.45 ? 'orb' : 'wall'));
+        setTimeout(spawn, Math.max(100, 1100 - (state.speed * 50)));
+    }
+
+    function update(time) {
+        if (!state.running) return;
+        state.lastTime = time;
+
+        state.pulse -= (0.13 + (state.level * 0.015));
+        if (state.pulse <= 0) { endGame(); return; }
+
+        state.gridOffset = (state.gridOffset + state.speed) % 40;
+
+        state.entities.forEach((e, i) => {
+            e.update(state.speed);
+            if (Math.abs(e.y - 500) < 35 && e.lane === state.lane) {
+                if (e.type === 'orb') {
+                    state.pulse = Math.min(100, state.pulse + 22);
+                    state.score += 200;
+                    for(let i=0; i<8; i++) state.particles.push(new Particle(e.x, e.y, COLORS.green));
+                } else {
+                    state.pulse -= 35; state.shake = 18;
+                    for(let i=0; i<12; i++) state.particles.push(new Particle(e.x, e.y, COLORS.pink));
+                }
+                state.entities.splice(i, 1);
+            }
+            if (e.y > 700) state.entities.splice(i, 1);
+        });
+
+        state.particles.forEach((p, i) => { p.update(); if (p.life <= 0) state.particles.splice(i, 1); });
+
+        state.score += (state.speed / 50);
+
+        // CHECK VICTORY LOGIC
+        const goal = state.level * 1000;
+        if (state.score >= goal) {
+            state.score = goal;
+            winLevel();
+            return;
+        }
+
+        draw();
+        requestAnimationFrame(update);
+    }
+
+    function draw() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.save();
+        if (state.shake > 0) { ctx.translate((Math.random()-0.5)*state.shake, (Math.random()-0.5)*state.shake); state.shake *= 0.9; }
+        
+        ctx.strokeStyle = '#111';
+        for (let i = 0; i < canvas.width; i += 40) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 600); ctx.stroke(); }
+        for (let j = state.gridOffset; j < canvas.height; j += 40) { ctx.beginPath(); ctx.moveTo(0, j); ctx.lineTo(800, j); ctx.stroke(); }
+
+        state.entities.forEach(e => e.draw());
+        state.particles.forEach(p => p.draw());
+
+        // Player
+        const tx = LANES[state.lane];
+        ctx.shadowBlur = 20; ctx.shadowColor = COLORS.blue; ctx.fillStyle = COLORS.blue;
+        ctx.beginPath(); ctx.moveTo(tx, 480); ctx.lineTo(tx-20, 520); ctx.lineTo(tx+20, 520); ctx.closePath(); ctx.fill();
+        ctx.restore();
+
+        // UI
+        const goal = state.level * 1000;
+        document.getElementById('scoreText').innerText = `${Math.floor(state.score)} / ${goal}`;
+        document.getElementById('levelVal').innerText = state.level;
+        document.getElementById('pulse-bar').style.width = state.pulse + '%';
+        document.getElementById('progress-bar').style.width = (state.score / goal * 100) + '%';
+    }
+
+    function winLevel() {
+        state.running = false;
+        sounds.bg.pause();
+        sounds.win.play();
+        const best = Math.max(state.level, localStorage.getItem('nv_best_level') || 1);
+        localStorage.setItem('nv_best_level', best);
+        updateStorage();
+        document.getElementById('nextLevelNum').innerText = state.level + 1;
+        document.getElementById('victoryScreen').classList.remove('hidden');
+        draw(); // Final render to show score at 100%
+    }
+
+    function proceedToNextLevel() {
+        state.level++;
+        state.score = 0; // RESET SCORE FOR NEXT LEVEL
+        state.speed *= 1.15; // INCREASE SPEED
+        state.pulse = 100;
+        state.entities = [];
+        state.particles = [];
+        state.running = true;
+        document.getElementById('victoryScreen').classList.add('hidden');
+        sounds.bg.play();
+        spawn();
+        requestAnimationFrame(update);
+    }
+
+    function startGame() {
+        state.running = true;
+        state.score = 0; state.level = 1; state.pulse = 100; state.speed = 6.5;
+        state.entities = []; state.particles = [];
+        state.lastTime = performance.now();
+        document.getElementById('startScreen').classList.add('hidden');
+        document.getElementById('gameOverScreen').classList.add('hidden');
+        sounds.bg.currentTime = 0;
+        sounds.bg.play();
+        spawn();
+        requestAnimationFrame(update);
+    }
+
+    function endGame() {
+        state.running = false;
+        sounds.bg.pause();
+        sounds.fail.play();
+        document.getElementById('finalLevel').innerText = state.level;
+        document.getElementById('gameOverScreen').classList.remove('hidden');
+    }
+
+    window.addEventListener('keydown', (e) => {
+        if (!state.running) return;
+        if ((e.key === 'ArrowLeft' || e.key === 'a') && state.lane > 0) state.lane--;
+        if ((e.key === 'ArrowRight' || e.key === 'd') && state.lane < 2) state.lane++;
+    });
+</script>
+</body>
+</html>
